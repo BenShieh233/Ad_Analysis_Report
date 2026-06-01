@@ -1,0 +1,39 @@
+project:
+  name: "ad_reporting"
+  timezone: "America/Los_Angeles"
+
+paths:
+  input_dir: "input/ads"
+  raw_dir: "raw/ads"
+  normalized_dir: "normalized/ads"
+  output_dir: "outputs/ads"
+  template_path: "templates/ad_report.html"
+
+ads:
+  enabled: true
+  source_type: "manual_excel_export"
+  input:
+    sheet_name: "Report"
+    header_row_index: 4
+    metadata_rows: 4
+    expected_files:
+      campaign_summary: "campaign_summary.xlsx"
+      promoted_sales: "promoted_sales.xlsx"
+      purchased_sales: "purchased_sales.xlsx"
+  package_policy:
+    allow_partial_report: true
+  thresholds:
+    low_roas: 1.5
+    high_acos: 0.5
+    min_spend_for_alert: 50
+    min_clicks_no_sales: 10
+    low_ctr: 0.003
+    high_halo_pct: 0.5
+  reconciliation:
+    amount_tolerance_abs: 1.0
+    amount_tolerance_pct: 0.005
+  top_n:
+    campaigns_by_spend: 20
+    promoted_omsids_by_spend: 30
+    low_roas: 50
+    halo_omsids: 30
