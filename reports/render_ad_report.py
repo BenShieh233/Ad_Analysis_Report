@@ -390,6 +390,10 @@ def _main_payload(
 
 def interactive_workspace(payload: dict[str, Any]) -> str:
     payload_json = _script_json(payload)
+    vis_script_path = Path("static/vendor/vis-network.min.js")
+    if not vis_script_path.exists():
+        raise FileNotFoundError(f"Missing local graph library: {vis_script_path}")
+    vis_script = vis_script_path.read_text(encoding="utf-8").replace("</script>", "<\\/script>")
     metric_options = "".join(
         f'<option value="{item["key"]}">{html.escape(item["label"])}</option>' for item in METRICS
     )
@@ -465,6 +469,34 @@ def interactive_workspace(payload: dict[str, Any]) -> str:
       <strong>SKU 详情口径：</strong>所有 KPI、趋势和对比都只针对当前选中的 Promoted OMSID。在“关联广告持续时间”中点击 Campaign ID 会跳转到广告主视图，并自动展开对应 Campaign 详情。
     </div>
     <div id="sku-detail-kpis" class="metric-grid compact-metrics"></div>
+    <section id="sku-inventory-section" class="inventory-section">
+      <div class="inventory-section-header">
+        <div>
+          <h3 class="subheading">Shipout 库存</h3>
+          <p id="sku-inventory-snapshot" class="metric-sub"></p>
+        </div>
+        <span id="sku-inventory-source" class="inventory-source-badge"></span>
+      </div>
+      <div id="sku-inventory-message"></div>
+      <div id="sku-inventory-cards" class="metric-grid compact-metrics"></div>
+      <details class="inventory-metric-help">
+        <summary>库存指标说明</summary>
+        <div class="inventory-metric-help-grid">
+          <div><strong>可用库存</strong><span>该 OMSID 命中的所有 Shipout SKU 的 Available Qty 合计。共享库存会在相关 OMSID 中重复显示，不能跨 OMSID 直接加总。</span></div>
+          <div><strong>正常库存</strong><span>该 OMSID 命中的所有 Shipout SKU 的 Standard QoH 合计。</span></div>
+          <div><strong>入库中</strong><span>该 OMSID 命中的所有 Shipout SKU 的 Inbounding Qty 合计。</span></div>
+          <div><strong>出库中</strong><span>该 OMSID 命中的所有 Shipout SKU 的 Outbounding Qty 合计。</span></div>
+          <div><strong>已匹配 Shipout SKU</strong><span>映射表中存在，并且在当前库存快照中找到记录的 Shipout SKU 数量。</span></div>
+          <div><strong>缺失 Shipout SKU</strong><span>映射表中存在，但在当前库存快照中没有找到记录的 Shipout SKU 数量。</span></div>
+          <div><strong>库存范围</strong><span>独占表示所有关联库存编码仅属于当前 OMSID；共享表示全部被其他 OMSID 共用；混合表示同时存在独占和共享编码。</span></div>
+          <div><strong>匹配状态</strong><span>已匹配表示至少一个映射编码命中库存；有映射但无库存表示所有映射编码均未命中；无映射表示当前 OMSID 未维护 Shipout SKU。</span></div>
+        </div>
+      </details>
+      <div class="inventory-layout">
+        <div id="sku-inventory-network" class="inventory-network"></div>
+        <div id="sku-inventory-node-detail" class="inventory-node-detail"></div>
+      </div>
+    </section>
     <div class="compare-grid" id="sku-detail-compare"></div>
     <div id="sku-detail-metric-chart" class="chart-host"></div>
     <div id="sku-detail-halo-chart" class="chart-host"></div>
@@ -474,10 +506,13 @@ def interactive_workspace(payload: dict[str, Any]) -> str:
     <div id="sku-detail-table"></div>
   </div>
 </div>
+<script>{vis_script}</script>
+<script src="shipout_inventory_payload.js"></script>
 <script type="application/json" id="report-payload">{payload_json}</script>
 <script>
 (function () {{
   const payload = JSON.parse(document.getElementById('report-payload').textContent);
+  const shipoutPayload = window.SHIPOUT_INVENTORY_PAYLOAD || null;
   const startInput = document.getElementById('range-start');
   const endInput = document.getElementById('range-end');
   const metricSelect = document.getElementById('main-metric');
@@ -498,6 +533,7 @@ def interactive_workspace(payload: dict[str, Any]) -> str:
   const exportTables = {{}};
   let selectedCampaign = null;
   let selectedSku = null;
+  let inventoryNetwork = null;
 
   function inRange(row) {{ return row.activity_date >= startInput.value && row.activity_date <= endInput.value; }}
   function n(value) {{ return Number(value || 0); }}
@@ -1111,6 +1147,170 @@ def interactive_workspace(payload: dict[str, Any]) -> str:
       openCampaignDetailFromLink(button.dataset.openCampaign, button.dataset.campaignLabel || '');
     }}));
   }}
+  function shipoutSplit(value) {{
+    return String(value || '').split(';').map((item) => item.trim()).filter(Boolean);
+  }}
+  function shipoutNumber(value) {{
+    if (value === null || value === undefined || String(value).trim() === '') return 'N/A';
+    return fmt(value, 'number');
+  }}
+  function shipoutScopeLabel(value) {{
+    return ({{exclusive: '独占', shared: '共享', mixed: '混合', no_match: '无匹配'}})[value] || value || 'N/A';
+  }}
+  function shipoutMatchLabel(value) {{
+    return ({{matched: '已匹配', mapped_but_no_stock: '有映射但无库存', no_mapping: '无映射'}})[value] || value || 'N/A';
+  }}
+  function shipoutNodeColor(node) {{
+    if (node.kind === 'omsid') return '#2563eb';
+    if (node.sku_status === 'missing') return '#b42318';
+    if (Number(node.mapped_omsid_count || 0) > 1) return '#b7791f';
+    return '#0f8a5f';
+  }}
+  function shipoutComponent(startId) {{
+    if (!shipoutPayload) return new Set();
+    const adjacency = new Map();
+    (shipoutPayload.nodes || []).forEach((node) => adjacency.set(node.id, new Set()));
+    (shipoutPayload.edges || []).forEach((edge) => {{
+      if (!adjacency.has(edge.from)) adjacency.set(edge.from, new Set());
+      if (!adjacency.has(edge.to)) adjacency.set(edge.to, new Set());
+      adjacency.get(edge.from).add(edge.to);
+      adjacency.get(edge.to).add(edge.from);
+    }});
+    const seen = new Set();
+    const queue = [startId];
+    while (queue.length) {{
+      const current = queue.shift();
+      if (seen.has(current)) continue;
+      seen.add(current);
+      (adjacency.get(current) || new Set()).forEach((next) => {{
+        if (!seen.has(next)) queue.push(next);
+      }});
+    }}
+    return seen;
+  }}
+  function renderInventoryNodeDetail(node) {{
+    const host = document.getElementById('sku-inventory-node-detail');
+    if (!node) {{
+      host.innerHTML = '<div class="empty-state">点击拓扑图节点查看详情。</div>';
+      return;
+    }}
+    if (node.kind === 'omsid') {{
+      host.innerHTML = `<h4>OMSID ${{escapeHtml(node.raw_id)}}</h4>` +
+        `<div class="inventory-kv"><span>Home Depot SKU</span><strong>${{escapeHtml(node.home_depot_sku || 'N/A')}}</strong>` +
+        `<span>可用库存</span><strong>${{shipoutNumber(node.available_qty)}}</strong>` +
+        `<span>匹配状态</span><strong>${{escapeHtml(shipoutMatchLabel(node.inventory_match_status))}}</strong>` +
+        `<span>库存范围</span><strong>${{escapeHtml(shipoutScopeLabel(node.inventory_scope))}}</strong></div>`;
+      return;
+    }}
+    host.innerHTML = `<h4>${{escapeHtml(node.raw_id)}}</h4>` +
+      `<div class="inventory-kv"><span>可用库存</span><strong>${{shipoutNumber(node.available_qty)}}</strong>` +
+      `<span>正常库存</span><strong>${{shipoutNumber(node.standard_qoh)}}</strong>` +
+      `<span>入库中</span><strong>${{shipoutNumber(node.inbounding_qty)}}</strong>` +
+      `<span>出库中</span><strong>${{shipoutNumber(node.outbounding_qty)}}</strong>` +
+      `<span>关联 OMSID 数</span><strong>${{shipoutNumber(node.mapped_omsid_count)}}</strong>` +
+      `<span>库存状态</span><strong>${{escapeHtml(node.sku_status || 'N/A')}}</strong></div>`;
+  }}
+  function renderSkuInventory(omsid) {{
+    const cards = document.getElementById('sku-inventory-cards');
+    const message = document.getElementById('sku-inventory-message');
+    const graphHost = document.getElementById('sku-inventory-network');
+    const snapshot = document.getElementById('sku-inventory-snapshot');
+    const sourceBadge = document.getElementById('sku-inventory-source');
+    if (inventoryNetwork) {{
+      inventoryNetwork.destroy();
+      inventoryNetwork = null;
+    }}
+    graphHost.innerHTML = '';
+    cards.innerHTML = '';
+    snapshot.textContent = shipoutPayload ? `库存快照：${{shipoutPayload.snapshotDate}}` : '未附加库存快照';
+    sourceBadge.textContent = shipoutPayload
+      ? (window.SHIPOUT_INVENTORY_EMBEDDED ? '库存已内嵌' : '库存已连接')
+      : '无库存数据';
+    sourceBadge.className = 'inventory-source-badge ' + (shipoutPayload ? 'available' : 'missing');
+    if (!shipoutPayload) {{
+      message.innerHTML = '<div class="empty-state">当前广告报告未附加 Shipout 库存快照。请生成或同步 shipout_inventory_payload.js。</div>';
+      renderInventoryNodeDetail(null);
+      return;
+    }}
+    const inventory = (shipoutPayload.inventoryByOmsid || {{}})[String(omsid)];
+    if (!inventory) {{
+      message.innerHTML = '<div class="definition-note"><strong>No Mapping：</strong>当前广告 OMSID 未在库存映射结果中找到。</div>';
+      renderInventoryNodeDetail(null);
+      return;
+    }}
+    const matched = shipoutSplit(inventory.matched_shipout_sku_list);
+    const missing = shipoutSplit(inventory.missing_shipout_sku_list);
+    const cardItems = [
+      ['可用库存', shipoutNumber(inventory.available_qty)],
+      ['正常库存', shipoutNumber(inventory.standard_qoh)],
+      ['入库中', shipoutNumber(inventory.inbounding_qty)],
+      ['出库中', shipoutNumber(inventory.outbounding_qty)],
+      ['已匹配 Shipout SKU', fmt(matched.length, 'number')],
+      ['缺失 Shipout SKU', fmt(missing.length, 'number')],
+      ['库存范围', escapeHtml(shipoutScopeLabel(inventory.inventory_scope))],
+      ['匹配状态', escapeHtml(shipoutMatchLabel(inventory.inventory_match_status))]
+    ];
+    cards.innerHTML = cardItems.map(([label, value]) => `<div class="metric-card"><div class="metric-label">${{label}}</div><div class="metric-value">${{value}}</div></div>`).join('');
+    if (missing.length) {{
+      message.innerHTML = `<div class="definition-note"><strong>部分匹配：</strong>${{missing.length}} 个映射 Shipout SKU 未在库存快照中命中：${{escapeHtml(missing.join(', '))}}</div>`;
+    }} else if (Number(inventory.available_qty) <= 0) {{
+      message.innerHTML = '<div class="definition-note"><strong>库存为零：</strong>映射已命中，但当前可用库存为 0。</div>';
+    }} else {{
+      message.innerHTML = '';
+    }}
+
+    const startId = 'omsid:' + String(omsid);
+    const component = shipoutComponent(startId);
+    const componentNodes = (shipoutPayload.nodes || []).filter((node) => component.has(node.id));
+    const componentEdges = (shipoutPayload.edges || []).filter((edge) => component.has(edge.from) && component.has(edge.to));
+    if (!componentNodes.length || !window.vis) {{
+      graphHost.innerHTML = '<div class="empty-state">当前 OMSID 没有可展示的库存拓扑关系。</div>';
+      renderInventoryNodeDetail(null);
+      return;
+    }}
+    const visNodes = componentNodes.map((node) => ({{
+      id: node.id,
+      label: node.id === startId ? node.label_text : '',
+      shape: 'dot',
+      size: node.kind === 'omsid' ? 15 : Math.min(24, 13 + Number(node.mapped_omsid_count || 0) * 2),
+      color: {{background: shipoutNodeColor(node), border: shipoutNodeColor(node), highlight: {{background: shipoutNodeColor(node), border: '#111827'}}}},
+      font: {{size: 12, face: 'Inter, Segoe UI, Arial', color: '#101828'}},
+      borderWidth: 1
+    }}));
+    const visEdges = componentEdges.map((edge) => ({{
+      id: edge.id,
+      from: edge.from,
+      to: edge.to,
+      arrows: {{to: {{enabled: true, scaleFactor: 0.4}}}},
+      color: {{color: '#aab4c3', highlight: '#475467'}},
+      width: 1
+    }}));
+    const nodeIndex = new Map(componentNodes.map((node) => [node.id, node]));
+    const inventoryNodes = new vis.DataSet(visNodes);
+    let labeledNodeId = startId;
+    inventoryNetwork = new vis.Network(
+      graphHost,
+      {{nodes: inventoryNodes, edges: new vis.DataSet(visEdges)}},
+      {{
+        interaction: {{hover: false}},
+        physics: {{stabilization: {{iterations: 120}}, barnesHut: {{gravitationalConstant: -3500, springLength: 125, springConstant: 0.035, damping: 0.25}}}}
+      }}
+    );
+    inventoryNetwork.on('click', (params) => {{
+      if (!params.nodes.length) return;
+      const nodeId = params.nodes[0];
+      if (labeledNodeId !== nodeId) {{
+        const current = nodeIndex.get(nodeId);
+        inventoryNodes.update([
+          {{id: labeledNodeId, label: ''}},
+          {{id: nodeId, label: current ? current.label_text : ''}}
+        ]);
+        labeledNodeId = nodeId;
+      }}
+      renderInventoryNodeDetail(nodeIndex.get(nodeId));
+    }});
+    renderInventoryNodeDetail(nodeIndex.get(startId));
+  }}
   function renderDetail(detail, prefix, panelId, scrollToPanel = true) {{
     const panel = document.getElementById(panelId);
     if (!detail) {{ panel.hidden = true; return; }}
@@ -1142,7 +1342,10 @@ def interactive_workspace(payload: dict[str, Any]) -> str:
   }}
   function renderSkuDetail(scrollToPanel = true) {{
     renderDetail(selectedSku, 'sku-detail', 'sku-detail', scrollToPanel);
-    if (selectedSku) renderInlineSkuCampaignGantt(selectedSku);
+    if (selectedSku) {{
+      renderSkuInventory(selectedSku.key);
+      renderInlineSkuCampaignGantt(selectedSku);
+    }}
   }}
   function renderSelectedDetails(scrollToPanel = false) {{
     if (activeTab === 'campaign' && selectedCampaign) renderCampaignDetail(scrollToPanel);

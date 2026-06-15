@@ -9,6 +9,14 @@ paths:
   output_dir: "outputs/ads"
   template_path: "templates/ad_report.html"
 
+shipout:
+  input_dir: "input/shipout"
+  stock_file: "shipout_stock.xlsx"
+  mapping_file: "shipout_sku_mapping.xlsx"
+  mapping_sheet: "Home Depot CARRO US"
+  normalized_dir: "normalized/shipout"
+  low_stock_threshold: 10
+
 ads:
   enabled: true
   source_type: "manual_excel_export"

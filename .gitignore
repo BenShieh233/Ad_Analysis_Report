@@ -39,3 +39,9 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.log
+*_probe.html
+
+# Local research notes and internal rollout drafts
+shipout_download.md
+shipout_inventory_integration_plan.md
+shipout_minimal_rollout_report.md

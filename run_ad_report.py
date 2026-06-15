@@ -12,7 +12,9 @@ from etl.ad_normalizer import normalize_loaded_sheets, write_normalized_csvs
 from etl.ad_qc import build_qc
 from etl.ad_validator import validate_loaded_sheets
 from marts.build_ad_mart import build_ad_marts
+from reports.package_ad_report import bundle_ad_report
 from reports.render_ad_report import render_ad_report, render_qc_report
+from reports.shipout_sidecar import sync_shipout_sidecar
 
 
 def parse_period(period: str) -> tuple[date, date]:
@@ -29,6 +31,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--analysis-end", help="Analysis end date, YYYY-MM-DD")
     parser.add_argument("--config", default="config.yaml", help="Config file path")
     parser.add_argument("--no-archive", action="store_true", help="Skip raw archive copy")
+    parser.add_argument(
+        "--shipout-snapshot",
+        help="Optional normalized Shipout snapshot date, e.g. 2026-06-03",
+    )
+    parser.add_argument(
+        "--bundle",
+        action="store_true",
+        help="Also create ad_report_bundled.html with Shipout inventory embedded when available.",
+    )
     return parser.parse_args()
 
 
@@ -99,6 +110,13 @@ def main() -> None:
     )
 
     output_dir = Path(config["paths"]["output_dir"]) / args.period
+    shipout_sidecar_path = None
+    if args.shipout_snapshot:
+        shipout_sidecar_path = sync_shipout_sidecar(
+            config.get("shipout", {}).get("normalized_dir", "normalized/shipout"),
+            args.shipout_snapshot,
+            output_dir,
+        )
     report_path = output_dir / "ad_report.html"
     rendered = render_ad_report(
         marts=marts,
@@ -130,9 +148,34 @@ def main() -> None:
         analysis_start,
         analysis_end,
     )
+    if shipout_sidecar_path:
+        report_manifest_path = output_dir / "report_manifest.json"
+        report_manifest = json.loads(report_manifest_path.read_text(encoding="utf-8"))
+        report_manifest["shipout_snapshot_date"] = args.shipout_snapshot
+        report_manifest["shipout_sidecar_path"] = shipout_sidecar_path
+        report_manifest_path.write_text(
+            json.dumps(report_manifest, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+    bundled = None
+    if args.bundle:
+        bundled = bundle_ad_report(report_path, sidecar_path=shipout_sidecar_path)
+        report_manifest_path = output_dir / "report_manifest.json"
+        report_manifest = json.loads(report_manifest_path.read_text(encoding="utf-8"))
+        report_manifest["bundled_report_path"] = bundled.output_path
+        report_manifest["bundled_inventory_embedded"] = bundled.inventory_embedded
+        report_manifest_path.write_text(
+            json.dumps(report_manifest, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
     print(f"Report generated: {rendered}")
     print(f"QC report generated: {qc_report_path}")
     print(f"QC status: {qc['status']}")
+    if shipout_sidecar_path:
+        print(f"Shipout inventory attached: {shipout_sidecar_path}")
+    if bundled:
+        print(f"Bundled report generated: {bundled.output_path}")
+        print(f"Bundled inventory embedded: {bundled.inventory_embedded}")
 
 
 if __name__ == "__main__":
