@@ -96,7 +96,7 @@ input/shipout/
 当库存表或 OMSID 映射表更新后，先生成标准化库存结果：
 
 ```powershell
-python run_shipout_inventory.py --snapshot-date 2026-06-15
+python run_shipout_inventory.py --snapshot-date 2026-06-23
 ```
 
 输出目录：
@@ -114,7 +114,7 @@ normalized/shipout/2026-06-15/
 以下命令会处理广告数据、接入 `2026-06-15` 库存快照，并生成普通报告和可发送的单文件报告：
 
 ```powershell
-python run_ad_report.py --period 2026-01-01_to_2026-06-15 --analysis-start 2026-05-15 --analysis-end 2026-06-14 --shipout-snapshot 2026-06-15 --bundle
+python run_ad_report.py --period 2026-06-15_to_2026-06-21 --analysis-start 2026-05-22 --analysis-end 2026-06-21 --shipout-snapshot 2026-06-23 --bundle
 ```
 
 参数说明：

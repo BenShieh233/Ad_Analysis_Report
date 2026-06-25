@@ -1384,6 +1384,22 @@ def interactive_workspace(payload: dict[str, Any]) -> str:
     tablePage.sku = 1;
     render();
   }}));
+  // 搜索框按回车：自动点击当前过滤结果的第一条详情按钮
+  campaignSearchInput.addEventListener('keydown', (e) => {{
+    if (e.key === 'Enter') {{
+      e.preventDefault(); // 阻止浏览器默认回车行为
+      const firstResultBtn = document.querySelector('#campaign-table .link-button');
+      if (firstResultBtn) firstResultBtn.click();
+    }}
+  }});
+
+  skuSearchInput.addEventListener('keydown', (e) => {{
+    if (e.key === 'Enter') {{
+      e.preventDefault(); // 阻止浏览器默认回车行为
+      const firstResultBtn = document.querySelector('#sku-table .link-button');
+      if (firstResultBtn) firstResultBtn.click();
+    }}
+  }});
   render();
 }})();
 </script>

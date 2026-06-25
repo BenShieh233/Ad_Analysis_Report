@@ -18,6 +18,7 @@ env/
 .env
 .env.*
 *.local
+NOTE.md
 
 # Source data and generated artifacts
 input/
@@ -40,6 +41,8 @@ Thumbs.db
 *.tmp
 *.log
 *_probe.html
+temp/
+*copy.*
 
 # Local research notes and internal rollout drafts
 shipout_download.md
