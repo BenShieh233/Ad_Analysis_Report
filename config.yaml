@@ -11,7 +11,7 @@ paths:
 
 shipout:
   input_dir: "input/shipout"
-  stock_file: "shipout_stock.xlsx"
+  raw_stock_files: ["upland.xlsx", "covina.xlsx"]
   mapping_file: "shipout_sku_mapping.xlsx"
   mapping_sheet: "Home Depot CARRO US"
   normalized_dir: "normalized/shipout"

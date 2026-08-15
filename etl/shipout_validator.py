@@ -17,19 +17,20 @@ class ShipoutValidationResult:
         return not self.errors
 
 
-def validate_shipout_raw(stock_raw: pd.DataFrame, mapping_raw: pd.DataFrame) -> ShipoutValidationResult:
+def validate_shipout_raw(stock_raw: list[pd.DataFrame], mapping_raw: pd.DataFrame) -> ShipoutValidationResult:
     warnings: list[str] = []
     errors: list[str] = []
 
-    stock_keys = {column_key(col) for col in stock_raw.columns}
-    for required in ["sku", "location"]:
-        if required not in stock_keys:
-            errors.append(f"shipout_stock.xlsx missing required column: {required}")
+    for name, df in stock_raw.items():
+        stock_keys = {column_key(col) for col in df.columns}
+        for required in ["sku", "location"]:
+            if required not in stock_keys:
+                errors.append(f"shipout_stock.xlsx missing required column: {required}")
 
-    useful_stock = {"standard_qoh", "inbounding", "outbounding", "available"}
-    missing_stock = sorted(useful_stock - stock_keys)
-    if missing_stock:
-        warnings.append(f"shipout_stock.xlsx missing optional quantity columns: {', '.join(missing_stock)}")
+        useful_stock = {"standard_qoh", "inbounding", "outbounding", "available"}
+        missing_stock = sorted(useful_stock - stock_keys)
+        if missing_stock:
+            warnings.append(f"{name} missing optional quantity columns: {', '.join(missing_stock)}")
 
     mapping_headers = [normalize_header(col) for col in mapping_raw.columns]
     mapping_keys = {column_key(col) for col in mapping_raw.columns}

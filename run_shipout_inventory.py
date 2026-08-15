@@ -10,6 +10,7 @@ from etl.ad_loader import load_config
 from etl.shipout_loader import load_shipout_tables
 from etl.shipout_normalizer import (
     build_omsid_inventory,
+    merge_stock_table,
     normalize_mapping,
     normalize_stock,
     write_shipout_csvs,
@@ -58,10 +59,9 @@ def main() -> None:
     if raw_validation.errors:
         raise RuntimeError("Shipout raw schema validation failed:\n" + "\n".join(raw_validation.errors))
 
-    stock = normalize_stock(
+    stock = merge_stock_table(
         loaded.stock,
-        snapshot_date=args.snapshot_date,
-        source_file=str(loaded.stock_path),
+        snapshot_date=args.snapshot_date
     )
     mapping = normalize_mapping(loaded.mapping)
     promoted_omsids = load_promoted_omsids(args.promoted_omsids_csv, args.promoted_omsid_column)

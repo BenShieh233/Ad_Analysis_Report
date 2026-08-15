@@ -164,6 +164,53 @@ def normalize_stock(raw: pd.DataFrame, snapshot_date: str, source_file: str) -> 
     return pd.DataFrame(rows, columns=STOCK_OUTPUT_COLUMNS)
 
 
+def merge_unique_values(series):
+    """合并唯一值，单行返回原值，多行用'|'连接"""
+    unique_vals = series.dropna().unique()
+    if len(unique_vals) == 1:
+        return unique_vals[0]
+    return '|'.join(map(str, unique_vals))
+
+
+def merge_stock_table(raw: dict, snapshot_date: str) -> pd.DataFrame:
+    dfs = []
+    for name, stock in raw.items():
+        df = normalize_stock(
+            stock,
+            snapshot_date=snapshot_date,
+            source_file=name,
+        )
+        dfs.append(df)
+    combined_df = pd.concat(dfs, ignore_index=True)
+
+    # 定义聚合规则
+    agg_rules = {}
+
+    # 对所有数值列求和
+    numeric_cols = [
+        "standard_qoh",
+        "damage_qoh",
+        "inbounding_qty",
+        "outbounding_qty",
+        "available_qty",
+    ]
+    for col in numeric_cols:
+            agg_rules[col] = 'sum'
+
+    # 特殊列：合并唯一值
+    for col in ['stock_source_scope', 'snapshot_date', 'source_file']:
+        if col in combined_df.columns:
+            agg_rules[col] = merge_unique_values
+
+    result = combined_df.groupby('shipout_sku', as_index=False).agg(agg_rules)
+    result.loc[
+        result['stock_source_scope'].astype(str).str.contains('multiple_summary', na=False),
+        'stock_source_scope'
+    ] = 'multiple_summary'
+
+    return result
+
+
 def find_mapping_columns(raw: pd.DataFrame) -> tuple[str, str | None, list[str]]:
     columns = list(raw.columns)
     normalized = {normalize_header(col): col for col in columns}
@@ -177,9 +224,11 @@ def find_mapping_columns(raw: pd.DataFrame) -> tuple[str, str | None, list[str]]
     if home_depot_col is None:
         home_depot_col = next((col for col in columns if "Home Depot" in normalize_header(col)), None)
 
+    shipout_df = raw.copy()
+    shipout_df = shipout_df.drop(columns=[omsid_col, home_depot_col])
     shipout_cols = [
-        col for col in columns
-        if normalize_header(col).lower().startswith("shipout sku")
+        col for col in shipout_df.columns
+        if "备注" not in normalize_header(col)
     ]
     if not shipout_cols:
         raise ValueError("Shipout mapping table has no ShipOut SKU columns")
