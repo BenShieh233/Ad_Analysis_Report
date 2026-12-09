@@ -42,7 +42,7 @@ Thumbs.db
 *.log
 *_probe.html
 temp/
-*copy.*
+*copy*
 
 # Local research notes and internal rollout drafts
 shipout_download.md

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-
+from datetime import date, timedelta
 import pandas as pd
 
 from etl.ad_loader import LoadedSheet
@@ -47,12 +47,54 @@ def clean_text(series: pd.Series) -> pd.Series:
     return series.astype("string").str.strip().fillna("")
 
 
-def parse_interval_start(text: pd.Series) -> pd.Series:
-    return pd.to_datetime(text.astype("string").str.split(" to ").str[0], errors="coerce").dt.date
+def _first_monday_of_february(year: int) -> date:
+    d = date(year, 2, 1)
+    # weekday(): Monday=0, Sunday=6
+    offset = (0 - d.weekday()) % 7
+    return d + timedelta(days=offset)
 
 
-def parse_interval_end(text: pd.Series) -> pd.Series:
-    return pd.to_datetime(text.astype("string").str.split(" to ").str[-1], errors="coerce").dt.date
+def _to_int_series(s: pd.Series) -> pd.Series:
+    return (
+        s.astype("string")
+         .str.extract(r"(\d+)", expand=False)   
+         .astype("Float64")
+         .astype("Int64")
+    )
+
+
+def fiscal_week_range_series(fiscal_year: pd.Series, fiscal_week: pd.Series):
+    years = pd.unique(fiscal_year.dropna())
+    start_map = {y: _first_monday_of_february(int(y)) for y in years}
+
+    start_of_fy = fiscal_year.map(start_map).astype("datetime64[ns]")  
+    week_start = start_of_fy + pd.to_timedelta((fiscal_week - 1) * 7, unit="D")
+    week_end = week_start + pd.Timedelta(days=6)
+
+    return week_start, week_end
+
+
+def aggregate_by_week_and_campaign(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    sum_cols = ["clicks", "impressions", "ad_sales", "spend"]
+    df[sum_cols] = df[sum_cols].apply(pd.to_numeric, errors="coerce")
+
+    group_cols = ["row_period_text", "campaign_id"]
+    df_sum = df.groupby(group_cols, as_index=False)[sum_cols].sum()
+
+    # Remaining fields: Prefer rows with non-empty product_group within the same group; 
+    # fall back to empty product_group rows if none.
+    df["_pg_valid"] = df["product_group"].notna() & (df["product_group"] != "")
+    df_sorted = df.sort_values(
+        by=group_cols + ["_pg_valid"],
+        ascending=[True] * len(group_cols) + [False]
+    )
+    
+    other_cols = [c for c in df.columns if c not in group_cols + sum_cols + ["_pg_valid"]]
+    df_other = df_sorted.groupby(group_cols, as_index=False)[other_cols].first()
+    result = pd.merge(df_sum, df_other, on=group_cols, how="left")
+
+    return result
 
 
 def recompute_common_metrics(df: pd.DataFrame) -> pd.DataFrame:
@@ -71,30 +113,38 @@ def recompute_common_metrics(df: pd.DataFrame) -> pd.DataFrame:
 
 def normalize_campaign_summary(sheet: LoadedSheet) -> pd.DataFrame:
     raw = sheet.data
+
+    fiscal_year = _to_int_series(raw["Year"])
+    fiscal_week = _to_int_series(raw["Week"])
+    week_start, week_end = fiscal_week_range_series(fiscal_year, fiscal_week)
+
     df = pd.DataFrame(
         {
-            "row_period_text": clean_text(raw["Interval"]),
-            "row_period_start": parse_interval_start(raw["Interval"]),
-            "row_period_end": parse_interval_end(raw["Interval"]),
+            "row_period_text": clean_text(raw["Week"]),
+            "row_period_start": week_start,
+            "row_period_end": week_end,
             "row_grain": "week",
             "ad_type": clean_text(raw["Ad Type"]),
             "effective_start_date": clean_date(raw["Effective Start Date"]),
             "date_created": clean_date(raw["Date Created"]),
-            "campaign_id": clean_text(raw["Campaign ID"]),
-            "campaign_name": clean_text(raw["Campaign Name"]),
+            "campaign_id": clean_text(raw["Orange Access Campaign ID"]),
+            "campaign_name": clean_text(raw["Orange Access Campaign Name"]),
             "campaign_status": clean_text(raw["Status"]),
             "product_count": clean_number(raw["Product Count"]),
             "product_group": clean_text(raw["Product Group"]),
-            "source_ctr": clean_percent(raw["Click Through Rate (CTR) (sum)"]),
-            "clicks": clean_number(raw["Clicks (sum)"]),
-            "source_cpc": clean_number(raw["Cost Per Click (CPC) (sum)"]),
-            "source_cpm": clean_number(raw["Cost Per Thousand Views (CPM) (sum)"]),
-            "impressions": clean_number(raw["Impressions (sum)"]),
-            "source_roas": clean_number(raw["Return on Ad Spend (ROAS) SPA (sum)"]),
-            "ad_sales": clean_number(raw["SPA Sales (sum)"]),
-            "spend": clean_number(raw["Spend (sum)"]),
+            "source_ctr": clean_percent(raw["Click Through Rate (CTR)"]),
+            "clicks": clean_number(raw["Clicks"]),
+            "source_cpc": clean_number(raw["Cost Per Click (CPC)"]),
+            "source_cpm": clean_number(raw["Cost Per Thousand Impressions (CPM)"]),
+            "impressions": clean_number(raw["Impressions"]),
+            "source_roas": clean_number(raw["Return on Ad Spend (ROAS) SPA"]),
+            "ad_sales": clean_number(raw["SPA Sales"]),
+            "spend": clean_number(raw["Total Spend"]),
         }
     )
+
+    df = aggregate_by_week_and_campaign(df)
+    
     return recompute_common_metrics(df)
 
 
@@ -109,12 +159,12 @@ def normalize_promoted_sales(sheet: LoadedSheet) -> pd.DataFrame:
             "promoted_reporting_brand": clean_text(raw["Promoted Reporting Brand"]),
             "promoted_brand_id": clean_text(raw["Promoted Brand ID"]),
             "promoted_pvendor_number": clean_text(raw["Promoted PVendor Number"]),
-            "campaign_name": clean_text(raw["Campaign Name"]),
-            "campaign_id": clean_text(raw["Campaign ID"]),
+            "campaign_name": clean_text(raw["Orange Access Campaign Name"]),
+            "campaign_id": clean_text(raw["Orange Access Campaign ID"]),
             "platform": clean_text(raw["Platform"]),
-            "platform_id": clean_text(raw["Platform ID"]),
-            "schedule_start_date": clean_date(raw["Schedule Start Date"]),
-            "schedule_end_date": clean_date(raw["Schedule End Date"]),
+            "platform_id": clean_text(raw["Platform Campaign ID"]),
+            "schedule_start_date": clean_date(raw["Scheduled Start Date"]),
+            "schedule_end_date": clean_date(raw["Scheduled End Date"]),
             "lifetime_budget": clean_number(raw["Lifetime Budget"]),
             "promoted_dept_number": clean_text(raw["Promoted Dept Number"]),
             "promoted_dept_name": clean_text(raw["Promoted Dept Name"]),
@@ -125,8 +175,8 @@ def normalize_promoted_sales(sheet: LoadedSheet) -> pd.DataFrame:
             "clicks": clean_number(raw["Clicks"]),
             "impressions": clean_number(raw["Impressions"]),
             "ad_sales": clean_number(raw["SPA Sales"]),
-            "spend": clean_number(raw["Spend"]),
-            "source_roas": clean_number(raw["SPA ROAS"]),
+            "spend": clean_number(raw["Total Spend"]),
+            "source_roas": clean_number(raw["Return on Ad Spend (ROAS) SPA"]),
         }
     )
     return recompute_common_metrics(df)
@@ -143,12 +193,12 @@ def normalize_purchased_sales(sheet: LoadedSheet) -> pd.DataFrame:
             "promoted_reporting_brand": clean_text(raw["Promoted Reporting Brand"]),
             "promoted_brand_id": clean_text(raw["Promoted Brand ID"]),
             "promoted_pvendor_number": clean_text(raw["Promoted PVendor Number"]),
-            "campaign_name": clean_text(raw["Campaign Name"]),
-            "campaign_id": clean_text(raw["Campaign ID"]),
+            "campaign_name": clean_text(raw["Orange Access Campaign Name"]),
+            "campaign_id": clean_text(raw["Orange Access Campaign ID"]),
             "platform": clean_text(raw["Platform"]),
-            "platform_id": clean_text(raw["Platform ID"]),
-            "schedule_start_date": clean_date(raw["Schedule Start Date"]),
-            "schedule_end_date": clean_date(raw["Schedule End Date"]),
+            "platform_id": clean_text(raw["Platform Campaign ID"]),
+            "schedule_start_date": clean_date(raw["Scheduled Start Date"]),
+            "schedule_end_date": clean_date(raw["Scheduled End Date"]),
             "promoted_dept_number": clean_text(raw["Promoted Dept Number"]),
             "promoted_dept_name": clean_text(raw["Promoted Dept Name"]),
             "promoted_class_number": clean_text(raw["Promoted Class Number"]),
